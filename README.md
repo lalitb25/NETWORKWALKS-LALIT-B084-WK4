@@ -1,17 +1,21 @@
 # Penetration Testing Report — Mediroza General Hospital
 
-**Client:** Mediroza General Hospital
-**Target:** https://medirozahospital.com
-**Type:** Black-box Penetration Test
-**Duration:** 5 Days
-**Tester:** Bhabani Priyadarshini Panda (Networkwalks B083)
+**Client:** Mediroza General Hospital  
+**Target:** https://medirozahospital.com  
+**Type:** Black-box Penetration Test  
+**Duration:** 5 Days  
+**Tester:** Bhabani Priyadarshini Panda (Networkwalks B083)  
 **Authorization:** Written permission granted by client
 
 ---
 
 ## 1. Executive Summary
 
-A black-box penetration test was conducted against medirozahospital.com. The engagement identified a **Critical** SQL Injection vulnerability in the patient portal login that allowed complete authentication bypass without valid credentials. This initial foothold led to the retrieval of 3 confidential patient pathology reports, which were found to be encrypted with weak, easily-guessable passwords. Further analysis of document metadata revealed an internal comment referencing an old backup location, which exposed a publicly-accessible directory listing containing a full database backup (`mediroza_db_backup_2019.sql`). This backup exposed sensitive data for 30 staff members (including salaries and National ID numbers) and 10 shareholders (including equity holdings). The combined chain of vulnerabilities represents a severe risk to patient confidentiality, staff PII, and corporate financial data.
+A black-box penetration test was conducted against medirozahospital.com. The engagement identified a **Critical** SQL Injection vulnerability in the patient portal login that allowed complete authentication bypass without valid credentials. This initial foothold led to the retrieval of 3 confidential patient pathology reports, which were found to be encrypted with weak, easily-guessable passwords.
+
+Further analysis of document metadata revealed an internal comment referencing an old backup location, which exposed a publicly-accessible directory listing containing a full database backup (`mediroza_db_backup_2019.sql`). This backup exposed sensitive data for 30 staff members (including salaries and National ID numbers) and 10 shareholders (including equity holdings).
+
+The combined chain of vulnerabilities represents a severe risk to patient confidentiality, staff PII, and corporate financial data.
 
 ## 2. Scope and Methodology
 
@@ -20,6 +24,7 @@ A black-box penetration test was conducted against medirozahospital.com. The eng
 **Methodology:** Reconnaissance → Enumeration → Exploitation → Post-exploitation analysis.
 
 **Tools Used:**
+
 | Tool | Purpose |
 |---|---|
 | whatweb, wafw00f | Stack and WAF fingerprinting |
@@ -33,23 +38,29 @@ A black-box penetration test was conducted against medirozahospital.com. The eng
 ## 3. Findings and Proof of Exploitation
 
 ### Finding 1: SQL Injection — Authentication Bypass (Critical)
-**Location:** `POST /patient/login.php`
+
+**Location:** `POST /patient/login.php`  
 **Payload:** `username=admin'-- &password=qwerty`
 
 The injected payload broke out of the SQL query, bypassing authentication entirely. The server returned `302 Found` with `Location: portal.php`, confirming successful bypass, and granted access to the patient portal without valid credentials.
 
 **Evidence:**
-![SQLi request with payload](evidence/m1_sqli_request.png)
-![SQLi bypass response - 302 redirect](evidence/m1_sqli_response.png)
-![Patient portal accessed - My lab reports](evidence/m1_portal_access.png)
+
+![SQLi request with payload](m1_sqli_request.png)
+
+![SQLi bypass response - 302 redirect](m1_sqli_response.png)
+
+![Patient portal accessed - My lab reports](m1_portal_access.png)
 
 ---
 
 ### Finding 2: Weak Encryption on Confidential PDFs (High)
-**Location:** 3 retrieved patient lab report PDFs
+
+**Location:** 3 retrieved patient lab report PDFs  
 **Method:** Hashes extracted with `pdf2john`, cracked with `hashcat -m 10500` using the rockyou.txt wordlist.
 
 **Results:**
+
 | File | Patient | Password | Crack Time |
 |---|---|---|---|
 | patient_report_1.pdf | S. Dlamini | `123456` | <1 sec |
@@ -59,38 +70,55 @@ The injected payload broke out of the SQL query, bypassing authentication entire
 All three were trivially crackable, demonstrating inadequate document protection for data classified as confidential patient health information.
 
 **Evidence:**
-![Hashcat crack - patient_report_1.pdf](evidence/m2_hashcat_crack1.png)
-![Hashcat crack - patient_report_2.pdf](evidence/m2_hashcat_crack2.png)
-![Hashcat crack - patient_report_3.pdf](evidence/m2_hashcat_crack3.png)
 
-**Recovered content:**
+![Hashcat crack - patient_report_1.pdf](m2_hashcat_crack1.png)
 
-![Decrypted content - S. Dlamini report](evidence/m2_content_patient1.png)
-![Decrypted content - P. Reddy report](evidence/m2_content_patient2.png)
-![Decrypted content - E. Thompson report](evidence/m2_content_patient3.png)
+![Hashcat crack - patient_report_2.pdf](m2_hashcat_crack2.png)
+
+![Hashcat crack - patient_report_3.pdf](m2_hashcat_crack3.png)
+
+**Recovered Content:**
+
+![Decrypted content - S. Dlamini report](m2_content_patient1.png)
+
+![Decrypted content - P. Reddy report](m2_content_patient2.png)
+
+![Decrypted content - E. Thompson report](m2_content_patient3.png)
 
 ---
 
 ### Finding 3: Sensitive Metadata Disclosure Leading to Exposed Database Backup (Critical)
+
 **Location:** `patient_report_3.pdf` document properties → `https://medirozahospital.com/old/`
 
-**Step 1 — Metadata leak:** Running `exiftool -a -u -g1` on the decrypted `patient_report_3.pdf` revealed an internal comment: *"DB backup moved to /old before site migration, do not delete"*, with author field `j.malik`. This disclosed an internal server path not intended for public knowledge.
+**Step 1 — Metadata Leak:**
 
-**Step 2 — Directory listing open:** Navigating to the disclosed path confirmed `/old/` had directory listing enabled, exposing `mediroza_db_backup_2019.sql` (6.3 KB) for unauthenticated download via `curl`.
+Running `exiftool -a -u -g1` on the decrypted `patient_report_3.pdf` revealed an internal comment: *"DB backup moved to /old before site migration, do not delete"*, with author field `j.malik`. This disclosed an internal server path not intended for public knowledge.
+
+**Step 2 — Directory Listing Open:**
+
+Navigating to the disclosed path confirmed `/old/` had directory listing enabled, exposing `mediroza_db_backup_2019.sql` (6.3 KB) for unauthenticated download via `curl`.
 
 **Evidence:**
-![Exiftool metadata leak and resulting directory listing](evidence/m3_metadata_and_dirlisting.png)
 
-**Data Exposed in the backup:**
-- `staff` table: 30 records including full name, job title, department, email, phone, **National ID number**, and **monthly salary (ZAR)**
-- `shareholders` table: 10 records including shareholder name, share percentage, shares held, share class
+![Exiftool metadata leak and resulting directory listing](m3_metadata_and_dirlisting.png)
+
+**Data Exposed in the Backup:**
+
+- `staff` table: 30 records including full name, job title, department, email, phone, **National ID number**, and **monthly salary (ZAR)**.
+- `shareholders` table: 10 records including shareholder name, share percentage, shares held, and share class.
 
 This exposes highly sensitive PII (national IDs) and confidential corporate financial/ownership data to any unauthenticated internet user.
 
 **Evidence:**
-![DB backup content - staff table](evidence/m3_db_backup_staff.png)
-![DB backup content - staff table continued](evidence/m3_db_backup_staff2.png)
-![DB backup content - shareholders table](evidence/m3_db_backup_shareholders.png)
+
+![DB backup content - staff table](m3_db_backup_staff.png)
+
+![DB backup content - staff table continued](m3_db_backup_staff2.png)
+
+![DB backup content - shareholders table](m3_db_backup_shareholders.png)
+
+---
 
 ## 4. Risk Rating
 
@@ -100,12 +128,15 @@ This exposes highly sensitive PII (national IDs) and confidential corporate fina
 | 2 | Weak PDF Encryption | **High** | Trivial to crack, exposes patient health data |
 | 3 | Metadata Leak → Exposed DB Backup | **Critical** | Unauthenticated exposure of PII (National IDs) + salary + shareholder equity data |
 
+---
+
 ## 5. Recommendations and Remediation
 
 1. **SQL Injection:** Use parameterized queries/prepared statements for all database interactions. Implement input validation and a WAF rule set for SQLi patterns.
-2. **PDF Encryption:** Enforce strong, randomly-generated passwords (min. 12 characters) for any confidential document, or move to proper access-controlled delivery instead of password-protected PDFs.
+2. **PDF Encryption:** Enforce strong, randomly-generated passwords (minimum 12 characters) for any confidential document, or move to proper access-controlled delivery instead of password-protected PDFs.
 3. **Metadata:** Strip author/comment metadata from all generated documents before distribution; sanitize internal notes from document properties.
 4. **Exposed Backup:** Immediately remove `/old/` directory from the public web root. Disable directory listing server-wide (`Options -Indexes` on Apache/LiteSpeed equivalent). Store backups outside the web-accessible path, encrypted at rest. Rotate/invalidate any credentials or PII potentially exposed in the leaked backup.
 
 ---
+
 *This assessment was conducted under written authorization for educational/training purposes (Networkwalks B083).*
